@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "image-canon-docker"
+version = "0.1.0"
+description = "Download image.canon media automatically from a Linux container"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+authors = [{name = "Emma"}]
+keywords = ["image-canon", "canon", "downloader", "docker", "photography"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Multimedia :: Graphics :: Viewers",
+  "Topic :: Internet :: WWW/HTTP :: Dynamic Content",
+]
+dependencies = [
+  "boto3>=1.34,<2",
+  "requests>=2.31,<3",
+]
+
+[project.optional-dependencies]
+login = ["playwright>=1.44"]
+test = ["pytest>=8", "botocore>=1.34"]
+
+[project.scripts]
+image-canon-sync = "image_canon.cli:main"
+image-canon-login = "image_canon.login:main"
+
+[tool.setuptools]
+packages = ["image_canon"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

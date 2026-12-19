@@ -1,0 +1,37 @@
+services:
+  sync:
+    build:
+      context: .
+      target: runtime
+    image: image-canon-sync:local
+    command: ["sync"]
+    environment:
+      AUTH_FILE: /config/auth.json
+      AUTH_JSON: ${AUTH_JSON:-}
+      AUTH_JSON_B64: ${AUTH_JSON_B64:-}
+      DOWNLOAD_DIR: /downloads
+      SYNC_INTERVAL_SECONDS: ${SYNC_INTERVAL_SECONDS:-3600}
+      IMAGE_CANON_CONCURRENCY: ${IMAGE_CANON_CONCURRENCY:-4}
+    volumes:
+      - ./downloads:/downloads
+      - ./config:/config
+    restart: "on-failure:3"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  login:
+    build:
+      context: .
+      target: login
+    image: image-canon-login:local
+    profiles: ["tools"]
+    environment:
+      AUTH_FILE: /config/auth.json
+      DISPLAY: ${DISPLAY:-}
+    volumes:
+      - ./config:/config
+      - /tmp/.X11-unix:/tmp/.X11-unix
+    working_dir: /app

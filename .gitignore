@@ -1,0 +1,23 @@
+# credentials / local state
+config/auth.json
+config/auth.local.json
+auth.env
+.env
+downloads/
+
+# local environment / generated files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.hermes-tmp*
+*.log
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

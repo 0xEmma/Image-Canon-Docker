@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e .[test]
+      - run: pytest -q
+
+  docker-targets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test image
+        run: docker build --target test -t image-canon-test .
+      - name: Run tests in test image
+        run: docker run --rm image-canon-test
+      - name: Build runtime image
+        run: docker build --target runtime -t image-canon-runtime:ci .
+      - name: Runtime integration smoke
+        run: |
+          docker run --rm --entrypoint python -v "$PWD/tests:/app/tests:ro" image-canon-runtime:ci /app/tests/integration_smoke.py
+          docker run --rm --entrypoint python -v "$PWD/tests:/app/tests:ro" image-canon-runtime:ci /app/tests/integration_env_smoke.py
+      - name: Build login image
+        run: docker build --target login -t image-canon-login:ci .
