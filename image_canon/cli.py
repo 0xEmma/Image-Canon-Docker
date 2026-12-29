@@ -38,11 +38,13 @@ def _default_download_dir() -> Path:
 
 def _print_summary(summary: SyncSummary) -> None:
     log.info(
-        "listed=%d downloaded=%d skipped=%d failed=%d",
+        "listed=%d downloaded=%d skipped=%d failed=%d previews=%d pending_originals=%d",
         summary.listed,
         summary.downloaded,
         summary.skipped,
         summary.failed,
+        summary.previews,
+        summary.pending_originals,
     )
 
 
@@ -66,6 +68,7 @@ def _run_once(args: argparse.Namespace) -> int:
         args.download_dir,
         concurrency=args.concurrency,
         dry_run=args.dry_run,
+        previews=args.previews,
     )
     summary = downloader.sync_once(args.max_items)
     _print_summary(summary)
@@ -85,6 +88,7 @@ def _run_daemon(args: argparse.Namespace) -> int:
         args.download_dir,
         concurrency=args.concurrency,
         dry_run=args.dry_run,
+        previews=args.previews,
     )
 
     _refresh_if_needed(auth, api)
@@ -231,6 +235,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Parallel downloads (default: 4)",
     )
     sync.add_argument("--dry-run", action="store_true", help="List what would be downloaded")
+
+    sync.add_argument("--previews", action="store_true", help="Back up previews when originals are unavailable")
 
     status = sub.add_parser("status", help="Show auth and download summary")
     status.add_argument("--auth-file", type=Path, default=None)

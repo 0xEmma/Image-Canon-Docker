@@ -42,7 +42,7 @@ def test_downloads_all_pages_and_dedupes(server, tmp_path: Path):
     auth = _auth(tmp_path / "auth.json")
     api = ImageCanonClient(auth, api_base=server.base_url)
     downloads = tmp_path / "downloads"
-    downloader = Downloader(auth, api, downloads, concurrency=2)
+    downloader = Downloader(auth, api, downloads, concurrency=2, previews=True)
 
     first = downloader.sync_once()
     assert first.listed == 4
@@ -51,7 +51,7 @@ def test_downloads_all_pages_and_dedupes(server, tmp_path: Path):
 
     assert (downloads / "2026/12/img-001.jpg").read_bytes().endswith(b"original-jpeg")
     # No original for img-002, so the preview JPEG is used.
-    assert (downloads / "2026/12/img-002.jpg").read_bytes().endswith(b"preview-cr3")
+    assert (downloads / "2026/12/img-002-preview.jpg").read_bytes().endswith(b"preview-cr3")
     assert (downloads / "2026/12/img-003.mp4").read_bytes().endswith(b"original-mp4")
     # Flat real-world item: imageId/sourceDevice/datePath, no imgInfo wrapper.
     assert (downloads / "2026/12/img-004.jpg").read_bytes().endswith(
@@ -59,7 +59,8 @@ def test_downloads_all_pages_and_dedupes(server, tmp_path: Path):
     )
 
     manifest = json.loads((downloads / "manifest.json").read_text())
-    assert len(manifest["files"]) == 4
+    assert len(manifest["files"]) == 3
+    assert set(manifest["previews"]) == {"img-002"}
 
     second = downloader.sync_once()
     assert second.listed == 4
@@ -74,7 +75,8 @@ def test_dry_run_downloads_nothing(server, tmp_path: Path):
     downloader = Downloader(auth, api, downloads, dry_run=True)
 
     summary = downloader.sync_once()
-    assert summary.downloaded == 4
+    assert summary.downloaded == 3
+    assert summary.pending_originals == 1
     assert not (downloads / "2026/12/img-001.jpg").exists()
 
 
@@ -103,3 +105,26 @@ def test_refresh_session_updates_credentials(tmp_path: Path):
     assert auth.user["idToken"] == new_id
     assert auth.user["Credentials"]["AccessKeyId"] == "new-access"
     assert auth.user["token_timeStamp"] > 0
+
+def test_legacy_preview_does_not_satisfy_original_backup(server, tmp_path):
+    downloads = tmp_path / "downloads"
+    preview = downloads / "2026/12/img-001.jpg"
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(b"legacy preview")
+    manifest = downloads / "manifest.json"
+    manifest.write_text(json.dumps({"files": {"img-001": {
+        "filename": "2026/12/img-001.jpg",
+        "size": 14,
+        "source": "download",
+    }}}))
+    auth = _auth(tmp_path / "auth.json")
+    api = ImageCanonClient(auth, api_base=server.base_url)
+    result = Downloader(auth, api, downloads).sync_once()
+    assert result.downloaded == 3
+    assert result.pending_originals == 1
+    assert result.previews == 0
+    assert preview.read_bytes() == b"legacy preview"
+    assert preview.with_name("img-001-original.jpg").read_bytes().endswith(b"original-jpeg")
+    saved = json.loads(manifest.read_text())
+    assert saved["files"]["img-001"]["source"] == "original"
+    assert saved["previews"]["img-001"]["source"] == "download"
