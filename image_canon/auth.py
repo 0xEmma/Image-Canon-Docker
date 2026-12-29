@@ -268,8 +268,8 @@ def refresh_session(auth: Auth, api: Any) -> None:
     nonce = secrets.token_hex(16)
     try:
         refreshed = api.refresh_token(auth.user["idToken"], nonce)
-    except Exception as exc:
-        raise AuthError(f"Could not refresh token: {exc}") from exc
+    except Exception:
+        raise AuthError("Could not refresh token") from None
 
     new_id_token = refreshed.get("idToken")
     if not new_id_token:
@@ -277,8 +277,8 @@ def refresh_session(auth: Auth, api: Any) -> None:
 
     try:
         credentials = api.sts_credentials(new_id_token)
-    except Exception as exc:
-        raise AuthError(f"Could not get temporary AWS credentials: {exc}") from exc
+    except Exception:
+        raise AuthError("Could not get temporary AWS credentials") from None
 
     auth.user["idToken"] = new_id_token
     auth.user["Credentials"] = credentials

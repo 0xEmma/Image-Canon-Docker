@@ -93,8 +93,8 @@ def _auth_from_id_token(
     client = ImageCanonClient(auth, api_base=api_base)
     try:
         auth.bucket = client.get_bucket_info()
-    except Exception as exc:  # noqa: BLE001 - bucket info is not critical
-        print(f"Warning: could not fetch bucket info ({exc}); using eu-west-1")
+    except Exception:  # noqa: BLE001 - bucket info is not critical
+        print("Warning: could not fetch bucket info; using eu-west-1")
     return auth
 
 
@@ -193,8 +193,7 @@ def login(
 
             if not id_token:
                 raise AuthError(
-                    "Login did not complete. Current page: "
-                    f"{page.url}\nFinish sign-in in the browser window and try again."
+                    "Login did not complete. Finish sign-in in the browser window and try again."
                 )
 
             cookies = _cookies_dict(context)
@@ -266,8 +265,8 @@ def main(argv: list[str] | None = None) -> int:
     except AuthError as exc:
         print(f"Login failed: {exc}", file=sys.stderr)
         return 1
-    except Exception as exc:  # noqa: BLE001
-        print(f"Login failed: {exc}", file=sys.stderr)
+    except Exception:  # noqa: BLE001
+        print("Login failed. Check the browser and try again.", file=sys.stderr)
         return 1
 
     expiry = id_token_expiry_ms(auth.user["idToken"])
