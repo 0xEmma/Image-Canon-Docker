@@ -303,9 +303,10 @@ class Downloader:
             return None
 
     # --------------------------------------------------------------- processing
-    def _process_item(self, item: Dict[str, Any]) -> str:
+    @staticmethod
+    def _content_id(item: Dict[str, Any]) -> str:
         img = item.get("imgInfo") or item
-        content_id = str(
+        return str(
             img.get("contentId")
             or img.get("id")
             or img.get("imageId")
@@ -314,6 +315,10 @@ class Downloader:
             or item.get("imageId")
             or ""
         ).strip()
+
+    def _process_item(self, item: Dict[str, Any]) -> str:
+        img = item.get("imgInfo") or item
+        content_id = self._content_id(item)
         if not content_id:
             log.warning("Skipping item without contentId")
             return "failed"
@@ -339,8 +344,8 @@ class Downloader:
             elif not url and self.previews:
                 url = links.get("download") or links.get("largeThumbnail")
                 source = "download" if links.get("download") else "thumbnail"
-        except Exception:  # noqa: BLE001 - report and skip this item
-            log.warning("Could not create download link")
+        except Exception as exc:  # noqa: BLE001 - report and skip this item
+            log.warning("Could not create download link for %s (%s)", content_id, type(exc).__name__)
             return "failed"
 
         if not url:
@@ -414,8 +419,12 @@ class Downloader:
                         results.append(future.result())
                     except AuthError:
                         raise
-                    except Exception:  # noqa: BLE001 - keep other downloads going
-                        log.warning("Unexpected download error")
+                    except Exception as exc:  # noqa: BLE001 - keep other downloads going
+                        log.warning(
+                            "Unexpected download error for %s (%s)",
+                            self._content_id(futures[future]),
+                            type(exc).__name__,
+                        )
                         results.append("failed")
 
         for result in results:

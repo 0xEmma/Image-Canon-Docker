@@ -7,7 +7,8 @@ import pytest
 import requests
 
 from image_canon.api import ApiError, ImageCanonClient, sts_credentials
-from image_canon.auth import AuthError
+from image_canon.auth import AuthError, refresh_session
+from image_canon.downloader import Downloader
 from test_sync import _auth
 
 
@@ -62,6 +63,59 @@ def test_sts_sends_token_in_body_and_suppresses_transport_error(monkeypatch):
         raise requests.ConnectionError(secret)
 
     monkeypatch.setattr(requests, "post", post)
-    with pytest.raises(AuthError) as caught:
+    with pytest.raises(ApiError) as caught:
         sts_credentials(secret)
     assert secret not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize(
+    "status, expected",
+    [(None, ApiError), (503, ApiError), (401, AuthError)],
+)
+def test_refresh_failure_keeps_its_cause(tmp_path, monkeypatch, status, expected):
+    auth = _auth(tmp_path / "auth.json")
+    api = ImageCanonClient(auth)
+
+    def post(url, **kwargs):
+        if status is None:
+            raise requests.ConnectionError("synthetic-secret")
+        response = requests.Response()
+        response.status_code = status
+        return response
+
+    monkeypatch.setattr(api.session, "post", post)
+    with pytest.raises(expected) as caught:
+        refresh_session(auth, api)
+    message = str(caught.value)
+    assert message.startswith("Could not refresh token: ")
+    assert (str(status) if status else "request failed") in message
+    assert "synthetic-secret" not in message
+
+
+@pytest.mark.parametrize("item_count", [1, 2])
+def test_link_failure_names_the_item(tmp_path, caplog, monkeypatch, item_count):
+    auth = _auth(tmp_path / "auth.json")
+    api = ImageCanonClient(auth)
+
+    def fail(*_args, **_kwargs):
+        raise ValueError("synthetic-secret")
+
+    monkeypatch.setattr(api, "get_download_url", fail)
+    downloader = Downloader(auth, api, tmp_path / "downloads")
+    items = [{"imageId": f"item-{index}", "analysisStatus": "none"} for index in range(item_count)]
+    assert downloader._download_batch(items).failed == item_count
+    assert "item-0 (ValueError)" in caplog.text
+    assert "synthetic-secret" not in caplog.text
+
+
+def test_unexpected_error_names_the_item(tmp_path, caplog, monkeypatch):
+    auth = _auth(tmp_path / "auth.json")
+    downloader = Downloader(auth, ImageCanonClient(auth), tmp_path / "downloads")
+
+    def fail(_item):
+        raise KeyError("synthetic-secret")
+
+    monkeypatch.setattr(downloader, "_process_item", fail)
+    downloader._download_batch([{"imageId": "item-0"}, {"imageId": "item-1"}])
+    assert "item-1 (KeyError)" in caplog.text
+    assert "synthetic-secret" not in caplog.text
