@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .api import ImageCanonClient
+from .api import ApiError, ImageCanonClient
 from .auth import AuthError, load_auth, needs_refresh, refresh_session
 from .downloader import Downloader, SyncSummary
 
@@ -87,8 +87,6 @@ def _run_daemon(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
     )
 
-    _refresh_if_needed(auth, api)
-
     stop = threading.Event()
 
     def _handle_stop(_signum, _frame) -> None:
@@ -107,6 +105,7 @@ def _run_daemon(args: argparse.Namespace) -> int:
     failures = 0
     while not stop.is_set():
         try:
+            _refresh_if_needed(auth, api)
             summary = downloader.sync_once(args.max_items)
             _print_summary(summary)
             failures = 0
@@ -313,6 +312,9 @@ def main(argv: list[str] | None = None) -> int:
             return _run_daemon(args)
         except AuthError as exc:
             log.error("Authentication error: %s", exc)
+            return 1
+        except ApiError as exc:
+            log.error("Request failed: %s", exc)
             return 1
 
     parser.error(f"Unknown command: {args.command}")

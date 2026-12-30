@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, urlparse
 
-from .api import ImageCanonClient, sts_credentials
+from .api import ApiError, ImageCanonClient, sts_credentials
 from .auth import (
     Auth,
     AuthError,
@@ -262,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             api_base=args.api_base,
         )
-    except AuthError as exc:
+    except (ApiError, AuthError) as exc:
         print(f"Login failed: {exc}", file=sys.stderr)
         return 1
     except Exception:  # noqa: BLE001

@@ -51,7 +51,9 @@ def sts_credentials(id_token: str, timeout: int = 30) -> Dict[str, Any]:
             allow_redirects=False,
         )
     except requests.RequestException:
-        raise AuthError("STS request failed") from None
+        raise ApiError("STS request failed") from None
+    if response.status_code == 429 or response.status_code >= 500:
+        raise ApiError(f"STS returned HTTP {response.status_code}")
     if response.status_code != 200:
         raise AuthError(f"STS returned HTTP {response.status_code}")
 
