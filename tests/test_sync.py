@@ -8,6 +8,7 @@ import pytest
 
 from image_canon.api import ImageCanonClient
 from image_canon.auth import Auth, refresh_session
+from image_canon.cli import main
 from image_canon.downloader import Downloader
 from mock_server import MockServer, _jwt
 
@@ -128,3 +129,54 @@ def test_legacy_preview_does_not_satisfy_original_backup(server, tmp_path):
     saved = json.loads(manifest.read_text())
     assert saved["files"]["img-001"]["source"] == "original"
     assert saved["previews"]["img-001"]["source"] == "download"
+
+
+def test_orphaned_original_does_not_block_upgrade(server, tmp_path):
+    downloads = tmp_path / "downloads"
+    folder = downloads / "2026/12"
+    folder.mkdir(parents=True)
+    (folder / "img-001.jpg").write_bytes(b"legacy preview")
+    (folder / "img-001-original.jpg").write_bytes(b"orphan")
+    (downloads / "manifest.json").write_text(json.dumps({"files": {"img-001": {
+        "filename": "2026/12/img-001.jpg",
+        "size": 14,
+        "source": "download",
+    }}}))
+    auth = _auth(tmp_path / "auth.json")
+    api = ImageCanonClient(auth, api_base=server.base_url)
+
+    result = Downloader(auth, api, downloads).sync_once()
+
+    assert result.failed == 0
+    assert (folder / "img-001.jpg").read_bytes() == b"legacy preview"
+    assert (folder / "img-001-original.jpg").read_bytes() == b"orphan"
+    assert (folder / "img-001-original-2.jpg").read_bytes().endswith(b"original-jpeg")
+    saved = json.loads((downloads / "manifest.json").read_text())
+    assert saved["files"]["img-001"]["filename"] == "2026/12/img-001-original-2.jpg"
+
+
+@pytest.mark.parametrize(
+    "files, previews, count, size",
+    [
+        ({"a": ("original", 10)}, {"b": ("thumbnail", 5)}, 2, 15),
+        # Upgraded item: the original and the older preview are both on disk.
+        ({"a": ("original", 10)}, {"a": ("download", 5)}, 2, 15),
+        # A re-downloaded preview replaces its legacy entry.
+        ({"a": ("download", 10)}, {"a": ("download", 5)}, 1, 5),
+    ],
+)
+def test_status_counts_previews(tmp_path, capsys, files, previews, count, size):
+    def entries(values):
+        return {key: {"source": source, "size": length} for key, (source, length) in values.items()}
+
+    auth = _auth(tmp_path / "auth.json")
+    auth.save()
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"files": entries(files), "previews": entries(previews)})
+    )
+
+    assert main(["status", "--auth-file", str(auth.path), "--download-dir", str(tmp_path)]) == 0
+
+    output = capsys.readouterr().out
+    assert f"Downloaded files: {count}" in output
+    assert f"Download size: {size} B" in output

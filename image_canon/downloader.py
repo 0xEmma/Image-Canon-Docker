@@ -378,9 +378,12 @@ class Downloader:
         if not preview and legacy and legacy.get("filename") == filename:
             if legacy.get("source") not in ORIGINAL_SOURCES:
                 filename = f"{folder}/{stem}-original{extension}"
-                if (self.download_dir / filename).exists():
-                    log.warning("Original destination already exists")
-                    return "failed"
+                # An interrupted run can leave a file here with no manifest
+                # entry. Keep it and use the next free name.
+                number = 2
+                while (self.download_dir / filename).exists():
+                    filename = f"{folder}/{stem}-original-{number}{extension}"
+                    number += 1
         dest = self.download_dir / filename
         dest.parent.mkdir(parents=True, exist_ok=True)
 

@@ -14,7 +14,7 @@ from typing import Optional
 
 from .api import ApiError, ImageCanonClient
 from .auth import AuthError, load_auth, needs_refresh, refresh_session
-from .downloader import Downloader, SyncSummary
+from .downloader import ORIGINAL_SOURCES, Downloader, SyncSummary
 
 log = logging.getLogger("image_canon")
 
@@ -163,9 +163,16 @@ def _run_status(args: argparse.Namespace) -> int:
             import json
 
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            files = data.get("files") or {}
-            total = sum(int(entry.get("size") or 0) for entry in files.values())
-            print(f"Downloaded files: {len(files)}")
+            previews = data.get("previews") or {}
+            # A legacy preview stays in "files" until its original arrives; skip
+            # it there if "previews" has a newer entry for the same item.
+            entries = list(previews.values()) + [
+                entry
+                for content_id, entry in (data.get("files") or {}).items()
+                if content_id not in previews or entry.get("source") in ORIGINAL_SOURCES
+            ]
+            total = sum(int(entry.get("size") or 0) for entry in entries)
+            print(f"Downloaded files: {len(entries)}")
             print(f"Download size: {_human_bytes(total)}")
             print(f"Last sync: {data.get('last_sync') or 'never'}")
         except Exception as exc:  # noqa: BLE001
