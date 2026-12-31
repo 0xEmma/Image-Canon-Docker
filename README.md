@@ -16,8 +16,7 @@ Docker container and can sync on an interval or once on demand.
 - Interactive login with a real browser, including MFA/passkeys.
 - Refreshes the Canon ID token and temporary AWS credentials before they expire.
 - Lists account items with `getFileList`, following pagination.
-- Downloads the original file when available, otherwise the best preview the
-  account provides.
+- Downloads originals when available. Use `sync --previews` to include previews.
 - Skips files already present in `manifest.json` (content-id based), with
   size verification.
 - Supports resumed partial downloads, retries, bounded concurrency, and a dry
@@ -281,8 +280,10 @@ pushes and pull requests.
   It does not pair a camera or push photos to the cloud.
 - **Retention.** image.canon may delete originals after its retention window.
   Run the daemon regularly and back up `downloads/` if the files matter.
-- **Originals vs previews.** If the account does not have an original, the tool
-  downloads the best available preview. It does not invent a RAW file.
+- **Originals vs previews.** Originals are the default. To back up previews on demand,
+  run `docker compose run --rm sync sync --once --previews`. Previews have separate
+  manifest entries. A legacy preview stays on disk when the original becomes available.
+  The sync summary reports items offered without an original as `pending_originals`.
 - **Videos** can be very large. `--concurrency` and disk space matter; the
   downloader resumes `.part` files when the server supports ranges.
 - **No album/date filters in v0.1** — it syncs the account listing. Filtering

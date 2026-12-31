@@ -13,7 +13,6 @@ import boto3
 import json
 import logging
 import time
-import urllib.parse
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -23,28 +22,6 @@ from botocore.config import Config
 from .auth import Auth, AuthError, refresh_session
 
 log = logging.getLogger("image_canon.api")
-
-REDACTED_HEADERS = {
-    "authorization",
-    "cookie",
-    "set-cookie",
-    "userid",
-    "x-amz-security-token",
-    "x-amz-credential",
-    "x-amz-signature",
-}
-
-
-def _redact_headers(headers: Dict[str, str]) -> Dict[str, str]:
-    """Return a copy with credential headers replaced by length markers."""
-
-    redacted: Dict[str, str] = {}
-    for key, value in headers.items():
-        if key.lower() in REDACTED_HEADERS:
-            redacted[key] = f"<redacted len={len(str(value))}>"
-        else:
-            redacted[key] = value
-    return redacted
 
 API_BASE = "https://prd-fe-api.ihub.image.canon"
 STS_REGION = "eu-west-1"
@@ -66,27 +43,28 @@ def sts_credentials(id_token: str, timeout: int = 30) -> Dict[str, Any]:
         "RoleArn": STS_ROLE_ARN,
         "WebIdentityToken": id_token,
     }
-    response = requests.get(
-        f"https://sts.{STS_REGION}.amazonaws.com/",
-        params=params,
-        timeout=timeout,
-    )
-    if response.status_code != 200:
-        raise AuthError(
-            f"STS returned HTTP {response.status_code}: {response.text[:300]}"
+    try:
+        response = requests.post(
+            f"https://sts.{STS_REGION}.amazonaws.com/",
+            data=params,
+            timeout=timeout,
+            allow_redirects=False,
         )
+    except requests.RequestException:
+        raise ApiError("STS request failed") from None
+    if response.status_code == 429 or response.status_code >= 500:
+        raise ApiError(f"STS returned HTTP {response.status_code}")
+    if response.status_code != 200:
+        raise AuthError(f"STS returned HTTP {response.status_code}")
 
     try:
         root = ET.fromstring(response.content)
-    except ET.ParseError as exc:
-        raise AuthError(f"Could not parse STS response: {exc}") from exc
+    except ET.ParseError:
+        raise AuthError("Could not parse STS response") from None
 
     ns = {"s": "https://sts.amazonaws.com/doc/2011-06-15/"}
-    error = root.find(".//s:Error", ns)
-    if error is not None:
-        code = error.findtext("s:Code", default="unknown", namespaces=ns)
-        message = error.findtext("s:Message", default="", namespaces=ns)
-        raise AuthError(f"STS error: {code}: {message}")
+    if root.find(".//s:Error", ns) is not None:
+        raise AuthError("STS rejected the request")
 
     credentials = root.find(".//s:Credentials", ns)
     if credentials is None:
@@ -149,23 +127,24 @@ class ImageCanonClient:
             "Content-Type": "application/json",
             "userid": id_token,
         }
-        response = self.session.post(
-            f"{self.api_base}/refreshTokenWeb",
-            data=raw,
-            headers=headers,
-            timeout=self.timeout,
-        )
+        try:
+            response = self.session.post(
+                f"{self.api_base}/refreshTokenWeb",
+                data=raw,
+                headers=headers,
+                timeout=self.timeout,
+                allow_redirects=False,
+            )
+        except requests.RequestException:
+            raise ApiError("Token refresh request failed") from None
         if response.status_code in (401, 403):
             raise AuthError(f"Token refresh rejected (HTTP {response.status_code})")
-        if response.status_code >= 400:
-            raise ApiError(
-                f"Token refresh failed (HTTP {response.status_code}): "
-                f"{_short(response.text)}"
-            )
+        if response.status_code >= 300:
+            raise ApiError(f"Token refresh failed (HTTP {response.status_code})")
         try:
             data = response.json()
-        except ValueError as exc:
-            raise ApiError("Token refresh returned invalid JSON") from exc
+        except ValueError:
+            raise ApiError("Token refresh returned invalid JSON") from None
         if not isinstance(data, dict):
             raise ApiError("Token refresh returned an unexpected response")
         return data
@@ -232,13 +211,7 @@ class ImageCanonClient:
         last_error: Optional[str] = None
         for attempt in range(4):
             if self.debug:
-                log.debug(
-                    "API request %s %s headers=%s body=%s",
-                    method,
-                    url,
-                    _redact_headers(headers),
-                    raw_body[:2000],
-                )
+                log.debug("API request %s", method)
             try:
                 response = self.session.request(
                     method=method,
@@ -246,22 +219,15 @@ class ImageCanonClient:
                     data=raw_body if body is not None else None,
                     headers=headers,
                     timeout=self.timeout,
+                    allow_redirects=False,
                 )
-            except requests.RequestException as exc:
-                last_error = str(exc)
+            except requests.RequestException:
+                last_error = "API transport error"
                 time.sleep(1 + attempt)
                 continue
 
             if self.debug:
-                log.debug(
-                    "API response %s %s status=%s headers=%s body_len=%d body=%s",
-                    method,
-                    url,
-                    response.status_code,
-                    dict(response.headers),
-                    len(response.content),
-                    response.text[:1000] if response.status_code >= 400 else "",
-                )
+                log.debug("API response HTTP %d", response.status_code)
 
             if response.status_code in (401, 403):
                 raise AuthError(
@@ -275,25 +241,20 @@ class ImageCanonClient:
                     "API request rejected (HTTP 423); token may be stale; refreshing"
                 )
             if response.status_code == 429 or 500 <= response.status_code < 600:
-                last_error = f"HTTP {response.status_code}: {_short(response.text)}"
+                last_error = f"HTTP {response.status_code}"
                 if response.status_code == 503 and attempt < 3:
                     time.sleep(2 ** attempt)
                     continue
                 time.sleep(1 + attempt)
                 continue
 
-            if response.status_code >= 400:
-                raise ApiError(
-                    f"API request failed (HTTP {response.status_code}): "
-                    f"{_short(response.text)}"
-                )
+            if response.status_code >= 300:
+                raise ApiError(f"API request failed (HTTP {response.status_code})")
 
             try:
                 return response.json()
-            except ValueError as exc:
-                raise ApiError(
-                    f"API returned non-JSON response: {_short(response.text)}"
-                ) from exc
+            except ValueError:
+                raise ApiError("API returned non-JSON response") from None
 
         raise ApiError(f"API request kept failing: {last_error}")
 
@@ -305,7 +266,7 @@ class ImageCanonClient:
             or (data.get("bucketInfo") or {}).get("region_code")
         )
         if not region:
-            raise ApiError(f"Could not determine bucket region from: {_short(data)}")
+            raise ApiError("Could not determine bucket region")
         self.region_code = str(region)
         self.bucket_region = data.get("region") or self.bucket_region
         if isinstance(self.auth.bucket, dict):
@@ -367,7 +328,7 @@ class ImageCanonClient:
             )
         ext_name = str(info.get("extName") or "").strip()
         if not key_id or not ext_name:
-            raise ApiError(f"Cannot presign item without s3KeyId/extName: {_short(item)}")
+            raise ApiError("Cannot presign item without s3KeyId/extName")
         zone = self._download_zone(info) if source == "original" else source
         # The web app uses the original extension for original/expand_original,
         # but the large preview key always uses its own "jpg" extension.
@@ -407,7 +368,7 @@ class ImageCanonClient:
         self.ensure_bucket()
         data = self._signed_request("POST", "getFileList", body)
         if not isinstance(data, dict):
-            raise ApiError(f"Unexpected getFileList response: {_short(data)}")
+            raise ApiError("Unexpected getFileList response")
         items = data.get("Items")
         if items is None:
             items = data.get("items") or []
@@ -422,17 +383,3 @@ class ImageCanonClient:
 
 def json_dumps(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
-
-
-def _short(text: str, limit: int = 500) -> str:
-    text = " ".join(str(text).split())
-    return text[:limit] + ("..." if len(text) > limit else "")
-
-
-def redact_url(url: str) -> str:
-    """Hide query-string secrets (presigned URLs) in logs."""
-
-    if not url:
-        return ""
-    parsed = urllib.parse.urlsplit(url)
-    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
