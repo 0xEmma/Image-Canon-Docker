@@ -21,7 +21,8 @@ Docker container and can sync on an interval or once on demand.
   size verification.
 - Supports resumed partial downloads, retries, bounded concurrency, and a dry
   run.
-- Stores files under `YYYY/MM/<contentId>.<ext>` and writes an atomic manifest.
+- Stores files as `<contentId>.<ext>`, with optional date subfolders, and writes
+  an atomic manifest.
 
 ## Requirements
 
@@ -188,9 +189,29 @@ docker compose restart sync
 | --- | --- | --- |
 | `SYNC_INTERVAL_SECONDS` | `3600` | Daemon interval; `--once` ignores it. |
 | `IMAGE_CANON_CONCURRENCY` | `4` | Parallel downloads (capped at 8). |
+| `IMAGE_CANON_SUBFOLDERS` / `sync --subfolders` | `off` | Date subfolders for new files; see below. |
 | `AUTH_FILE` / `--auth-file` | `/config/auth.json` in Compose, `./config/auth.json` locally | Contains tokens; keep private. |
 | `DOWNLOAD_DIR` / `--download-dir` | `/downloads` in Compose, `./downloads` locally | Bind-mount to back this up. |
 | `IMAGE_CANON_API_BASE` | `https://prd-fe-api.ihub.image.canon` | Override only for testing. |
+
+### Date subfolders
+
+Folders are created inside the download directory, using the date each item was
+shot. An item shot on 2026-12-30 goes to:
+
+| Rule | Folder | Canon software equivalent |
+| --- | --- | --- |
+| `off` | (none) | Off |
+| `date` | `2026-12-30/` | Date Shot |
+| `year-month` | `2026/12/` | Year Shot\Month Shot |
+| `year-month-date` | `2026/12/2026-12-30/` | Year Shot\Month Shot\Date Shot |
+| `year-date` | `2026/2026-12-30/` | Year Shot\Date Shot |
+| `year` | `2026/` | (none) |
+
+Earlier versions always used `year-month`; set that to keep the old layout.
+Changing the rule affects new downloads only; existing files are not moved or
+downloaded again. An item with no readable shot date is filed under the date it
+was downloaded.
 
 The container runs as UID/GID `1000`. If your host uses a different UID for
 `downloads/` or `config/`, either adjust the UID in the Dockerfile or set the

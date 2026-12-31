@@ -14,7 +14,13 @@ from typing import Optional
 
 from .api import ApiError, ImageCanonClient
 from .auth import AuthError, load_auth, needs_refresh, refresh_session
-from .downloader import ORIGINAL_SOURCES, Downloader, SyncSummary
+from .downloader import (
+    DEFAULT_SUBFOLDERS,
+    ORIGINAL_SOURCES,
+    SUBFOLDER_RULES,
+    Downloader,
+    SyncSummary,
+)
 
 log = logging.getLogger("image_canon")
 
@@ -34,6 +40,16 @@ def _default_download_dir() -> Path:
     if env:
         return Path(env).expanduser()
     return Path.cwd() / "downloads"
+
+
+def _subfolder_rule(value: str) -> str:
+    # A type function, because argparse does not check defaults against choices
+    # and the default here comes from the environment.
+    if value not in SUBFOLDER_RULES:
+        raise argparse.ArgumentTypeError(
+            f"unknown rule {value!r}; choose from {', '.join(SUBFOLDER_RULES)}"
+        )
+    return value
 
 
 def _print_summary(summary: SyncSummary) -> None:
@@ -69,6 +85,7 @@ def _run_once(args: argparse.Namespace) -> int:
         concurrency=args.concurrency,
         dry_run=args.dry_run,
         previews=args.previews,
+        subfolders=args.subfolders,
     )
     summary = downloader.sync_once(args.max_items)
     _print_summary(summary)
@@ -89,6 +106,7 @@ def _run_daemon(args: argparse.Namespace) -> int:
         concurrency=args.concurrency,
         dry_run=args.dry_run,
         previews=args.previews,
+        subfolders=args.subfolders,
     )
 
     stop = threading.Event()
@@ -243,6 +261,15 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--dry-run", action="store_true", help="List what would be downloaded")
 
     sync.add_argument("--previews", action="store_true", help="Back up previews when originals are unavailable")
+
+    sync.add_argument(
+        "--subfolders",
+        type=_subfolder_rule,
+        default=os.environ.get("IMAGE_CANON_SUBFOLDERS") or DEFAULT_SUBFOLDERS,
+        metavar="RULE",
+        help=f"Date subfolders for new files: {', '.join(SUBFOLDER_RULES)} "
+        f"(default: $IMAGE_CANON_SUBFOLDERS or {DEFAULT_SUBFOLDERS})",
+    )
 
     status = sub.add_parser("status", help="Show auth and download summary")
     status.add_argument("--auth-file", type=Path, default=None)

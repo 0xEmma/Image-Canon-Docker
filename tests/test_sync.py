@@ -8,7 +8,7 @@ import pytest
 
 from image_canon.api import ImageCanonClient
 from image_canon.auth import Auth, refresh_session
-from image_canon.cli import main
+from image_canon.cli import build_parser, main
 from image_canon.downloader import Downloader
 from mock_server import MockServer, _jwt
 
@@ -43,7 +43,7 @@ def test_downloads_all_pages_and_dedupes(server, tmp_path: Path):
     auth = _auth(tmp_path / "auth.json")
     api = ImageCanonClient(auth, api_base=server.base_url)
     downloads = tmp_path / "downloads"
-    downloader = Downloader(auth, api, downloads, concurrency=2, previews=True)
+    downloader = Downloader(auth, api, downloads, concurrency=2, previews=True, subfolders="year-month")
 
     first = downloader.sync_once()
     assert first.listed == 4
@@ -120,7 +120,7 @@ def test_legacy_preview_does_not_satisfy_original_backup(server, tmp_path):
     }}}))
     auth = _auth(tmp_path / "auth.json")
     api = ImageCanonClient(auth, api_base=server.base_url)
-    result = Downloader(auth, api, downloads).sync_once()
+    result = Downloader(auth, api, downloads, subfolders="year-month").sync_once()
     assert result.downloaded == 3
     assert result.pending_originals == 1
     assert result.previews == 0
@@ -145,7 +145,7 @@ def test_orphaned_original_does_not_block_upgrade(server, tmp_path):
     auth = _auth(tmp_path / "auth.json")
     api = ImageCanonClient(auth, api_base=server.base_url)
 
-    result = Downloader(auth, api, downloads).sync_once()
+    result = Downloader(auth, api, downloads, subfolders="year-month").sync_once()
 
     assert result.failed == 0
     assert (folder / "img-001.jpg").read_bytes() == b"legacy preview"
@@ -180,3 +180,46 @@ def test_status_counts_previews(tmp_path, capsys, files, previews, count, size):
     output = capsys.readouterr().out
     assert f"Downloaded files: {count}" in output
     assert f"Download size: {size} B" in output
+
+
+@pytest.mark.parametrize(
+    "rule, expected",
+    [
+        ("off", "item.jpg"),
+        ("date", "2026-03-05/item.jpg"),
+        ("year", "2026/item.jpg"),
+        ("year-month", "2026/03/item.jpg"),
+        ("year-month-date", "2026/03/2026-03-05/item.jpg"),
+        ("year-date", "2026/2026-03-05/item.jpg"),
+    ],
+)
+def test_subfolder_rules(tmp_path, monkeypatch, rule, expected):
+    auth = _auth(tmp_path / "auth.json")
+    downloads = tmp_path / "downloads"
+    downloader = Downloader(auth, ImageCanonClient(auth), downloads, subfolders=rule)
+
+    def fake_download(_url, dest, _size):
+        dest.write_bytes(b"media")
+        return 5
+
+    monkeypatch.setattr(downloader, "_download_to", fake_download)
+    item = {
+        "contentId": "item",
+        "shootingTime": "2026-03-05T12:00:00Z",
+        "links": {"original": "https://example.invalid/item.jpg"},
+    }
+
+    assert downloader._process_item(item) == "downloaded"
+    assert (downloads / expected).read_bytes() == b"media"
+    manifest = json.loads((downloads / "manifest.json").read_text())
+    assert manifest["files"]["item"]["filename"] == expected
+
+
+def test_subfolder_rule_from_environment(monkeypatch, capsys):
+    monkeypatch.setenv("IMAGE_CANON_SUBFOLDERS", "year")
+    assert build_parser().parse_args(["sync"]).subfolders == "year"
+
+    monkeypatch.setenv("IMAGE_CANON_SUBFOLDERS", "yearly")
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["sync"])
+    assert "unknown rule 'yearly'" in capsys.readouterr().err

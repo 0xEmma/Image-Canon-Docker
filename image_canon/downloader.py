@@ -32,6 +32,18 @@ CHUNK_SIZE = 64 * 1024
 MAX_CONCURRENCY = 8
 ORIGINAL_SOURCES = {"original", "expand_original"}
 
+# Date subfolders, by shot date. "year" is ours; the others mirror the sorting
+# rules in Canon's own software.
+SUBFOLDER_RULES = {
+    "off": "",
+    "date": "%Y-%m-%d",
+    "year": "%Y",
+    "year-month": "%Y/%m",
+    "year-month-date": "%Y/%m/%Y-%m-%d",
+    "year-date": "%Y/%Y-%m-%d",
+}
+DEFAULT_SUBFOLDERS = "off"
+
 IMAGE_EXTENSIONS = {
     ".jpg",
     ".jpeg",
@@ -92,6 +104,7 @@ class Downloader:
         concurrency: int = 4,
         dry_run: bool = False,
         previews: bool = False,
+        subfolders: str = DEFAULT_SUBFOLDERS,
     ) -> None:
         self.auth = auth
         self.api = api
@@ -99,6 +112,7 @@ class Downloader:
         self.concurrency = max(1, min(concurrency, MAX_CONCURRENCY))
         self.dry_run = dry_run
         self.previews = previews
+        self.subfolder_format = SUBFOLDER_RULES[subfolders]
         self.download_dir.mkdir(parents=True, exist_ok=True)
         self._manifest_lock = threading.RLock()
         self._manifest: Dict[str, Any] = self._load_manifest()
@@ -228,7 +242,7 @@ class Downloader:
             taken = datetime.now(timezone.utc)
         elif taken.tzinfo is None:
             taken = taken.replace(tzinfo=timezone.utc)
-        return f"{taken.year:04d}/{taken.month:02d}"
+        return taken.strftime(self.subfolder_format)
 
     # ------------------------------------------------------------ downloading
     def _download_to(self, url: str, dest: Path, expected_size: Optional[int]) -> int:
@@ -372,17 +386,17 @@ class Downloader:
             return "failed"
 
         stem = self._safe_component(content_id, "item")
-        folder = self._date_folder(img)
-        filename = f"{folder}/{stem}{'-preview' if preview else ''}{extension}"
+        folder = Path(self._date_folder(img))
+        filename = (folder / f"{stem}{'-preview' if preview else ''}{extension}").as_posix()
         legacy = self._manifest["files"].get(content_id)
         if not preview and legacy and legacy.get("filename") == filename:
             if legacy.get("source") not in ORIGINAL_SOURCES:
-                filename = f"{folder}/{stem}-original{extension}"
+                filename = (folder / f"{stem}-original{extension}").as_posix()
                 # An interrupted run can leave a file here with no manifest
                 # entry. Keep it and use the next free name.
                 number = 2
                 while (self.download_dir / filename).exists():
-                    filename = f"{folder}/{stem}-original-{number}{extension}"
+                    filename = (folder / f"{stem}-original-{number}{extension}").as_posix()
                     number += 1
         dest = self.download_dir / filename
         dest.parent.mkdir(parents=True, exist_ok=True)

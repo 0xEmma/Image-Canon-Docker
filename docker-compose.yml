@@ -12,6 +12,7 @@ services:
       DOWNLOAD_DIR: /downloads
       SYNC_INTERVAL_SECONDS: ${SYNC_INTERVAL_SECONDS:-3600}
       IMAGE_CANON_CONCURRENCY: ${IMAGE_CANON_CONCURRENCY:-4}
+      IMAGE_CANON_SUBFOLDERS: ${IMAGE_CANON_SUBFOLDERS:-off}
     volumes:
       - ./downloads:/downloads
       - ./config:/config
