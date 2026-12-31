@@ -223,3 +223,17 @@ def test_subfolder_rule_from_environment(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         build_parser().parse_args(["sync"])
     assert "unknown rule 'yearly'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("status, extension", [("analyzed", "JPG"), ("none", "MP4")])
+def test_deleted_original_is_pending_not_failed(tmp_path, monkeypatch, status, extension):
+    auth = _auth(tmp_path / "auth.json")
+    downloader = Downloader(auth, ImageCanonClient(auth), tmp_path / "downloads")
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("must not request a deleted original")
+
+    monkeypatch.setattr(downloader.api, "get_download_url", unexpected)
+    item = {"imageId": "item", "extName": extension, "analysisStatus": status, "originalExists": 2}
+
+    assert downloader._process_item(item) == "pending"

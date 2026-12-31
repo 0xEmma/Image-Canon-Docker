@@ -341,7 +341,8 @@ class Downloader:
             return "skipped"
 
         links = img.get("links") or {}
-        original_possible = img.get("originalExists") not in (False, 0)
+        # The live listing uses 2 for an original that Canon has since deleted.
+        original_possible = img.get("originalExists") not in (False, 0, 2)
         url = links.get("original") if original_possible else None
         if url and url == links.get("largeThumbnail"):
             url = None
