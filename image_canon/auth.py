@@ -260,7 +260,11 @@ def refresh_session(auth: Auth, api: Any) -> None:
     ``api`` must provide ``refresh_token(id_token, nonce)`` and
     ``sts_credentials(id_token)``.  The nonce is deliberately fresh on every
     call: the web client creates a new one for every refresh.
+    Raises ``AuthError`` when the session is rejected and ``ApiError`` when the
+    request failed in a way that may succeed on a later attempt.
     """
+
+    from .api import ApiError  # imported here because api imports this module
 
     if not auth.user.get("idToken"):
         raise AuthError("Missing idToken; please log in again")
@@ -268,8 +272,11 @@ def refresh_session(auth: Auth, api: Any) -> None:
     nonce = secrets.token_hex(16)
     try:
         refreshed = api.refresh_token(auth.user["idToken"], nonce)
+    except (ApiError, AuthError) as exc:
+        # Both carry sanitized messages; keep the type so callers can retry.
+        raise type(exc)(f"Could not refresh token: {exc}") from None
     except Exception as exc:
-        raise AuthError(f"Could not refresh token: {exc}") from exc
+        raise AuthError(f"Could not refresh token ({type(exc).__name__})") from None
 
     new_id_token = refreshed.get("idToken")
     if not new_id_token:
@@ -277,8 +284,11 @@ def refresh_session(auth: Auth, api: Any) -> None:
 
     try:
         credentials = api.sts_credentials(new_id_token)
+    except (ApiError, AuthError) as exc:
+        # Both carry sanitized messages; keep the type so callers can retry.
+        raise type(exc)(f"Could not get temporary AWS credentials: {exc}") from None
     except Exception as exc:
-        raise AuthError(f"Could not get temporary AWS credentials: {exc}") from exc
+        raise AuthError(f"Could not get temporary AWS credentials ({type(exc).__name__})") from None
 
     auth.user["idToken"] = new_id_token
     auth.user["Credentials"] = credentials

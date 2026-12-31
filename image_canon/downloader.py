@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from .api import ApiError, ImageCanonClient, redact_url
+from .api import ApiError, ImageCanonClient
 from .auth import Auth, AuthError, refresh_session
 
 log = logging.getLogger(__name__)
@@ -247,7 +247,7 @@ class Downloader:
                 headers=headers,
                 stream=True,
                 timeout=(10, 120),
-                allow_redirects=True,
+                allow_redirects=False,
             ) as response:
                 if pos and response.status_code == 416:
                     part.unlink(missing_ok=True)
@@ -262,12 +262,12 @@ class Downloader:
                     total = self._range_total(response)
                 else:
                     raise DownloadError(
-                        f"HTTP {response.status_code} for {redact_url(url)}"
+                        f"Download returned HTTP {response.status_code}"
                     )
 
                 content_type = (response.headers.get("Content-Type") or "").lower()
                 if "text/html" in content_type:
-                    raise DownloadError(f"Server returned HTML instead of a file: {redact_url(url)}")
+                    raise DownloadError("Server returned HTML instead of a file")
 
                 with open(part, mode) as handle:
                     for chunk in response.iter_content(CHUNK_SIZE):
@@ -285,8 +285,10 @@ class Downloader:
                     )
                 os.replace(part, dest)
                 return actual
-        except (requests.RequestException, OSError) as exc:
-            raise DownloadError(str(exc)) from exc
+        except requests.RequestException:
+            raise DownloadError("Download transport error") from None
+        except OSError:
+            raise DownloadError("Could not write download") from None
 
     @staticmethod
     def _content_length(response: requests.Response) -> Optional[int]:
@@ -306,9 +308,10 @@ class Downloader:
             return None
 
     # --------------------------------------------------------------- processing
-    def _process_item(self, item: Dict[str, Any]) -> str:
+    @staticmethod
+    def _content_id(item: Dict[str, Any]) -> str:
         img = item.get("imgInfo") or item
-        content_id = str(
+        return str(
             img.get("contentId")
             or img.get("id")
             or img.get("imageId")
@@ -317,11 +320,12 @@ class Downloader:
             or item.get("imageId")
             or ""
         ).strip()
+
+    def _process_item(self, item: Dict[str, Any]) -> str:
+        img = item.get("imgInfo") or item
+        content_id = self._content_id(item)
         if not content_id:
-            log.warning(
-                "Skipping item without contentId: %s",
-                self._safe_component(str(item)[:120], "item"),
-            )
+            log.warning("Skipping item without contentId")
             return "failed"
 
         url, source = self._download_url(img)
@@ -331,7 +335,7 @@ class Downloader:
                 url, source = self.api.get_download_url(item, source="original")
                 presigned = True
             except Exception as exc:  # noqa: BLE001 - report and skip this item
-                log.warning("Could not create download link for %s: %s", content_id, exc)
+                log.warning("Could not create download link for %s (%s)", content_id, type(exc).__name__)
                 return "failed"
 
         expected_size = None
@@ -346,12 +350,7 @@ class Downloader:
             return "skipped"
 
         if self.dry_run:
-            log.info(
-                "would download %s (%s) from %s",
-                content_id,
-                source or "unknown",
-                redact_url(url),
-            )
+            log.info("would download %s (%s)", content_id, source or "unknown")
             return "would-download"
 
         extension = self._extension(img, url)
@@ -399,7 +398,11 @@ class Downloader:
                     except AuthError:
                         raise
                     except Exception as exc:  # noqa: BLE001 - keep other downloads going
-                        log.exception("Unexpected error: %s", exc)
+                        log.warning(
+                            "Unexpected download error for %s (%s)",
+                            self._content_id(futures[future]),
+                            type(exc).__name__,
+                        )
                         results.append("failed")
 
         for result in results:
