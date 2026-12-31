@@ -12,9 +12,15 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .api import ImageCanonClient
+from .api import ApiError, ImageCanonClient
 from .auth import AuthError, load_auth, needs_refresh, refresh_session
-from .downloader import Downloader, SyncSummary
+from .downloader import (
+    DEFAULT_SUBFOLDERS,
+    ORIGINAL_SOURCES,
+    SUBFOLDER_RULES,
+    Downloader,
+    SyncSummary,
+)
 
 log = logging.getLogger("image_canon")
 
@@ -36,13 +42,25 @@ def _default_download_dir() -> Path:
     return Path.cwd() / "downloads"
 
 
+def _subfolder_rule(value: str) -> str:
+    # A type function, because argparse does not check defaults against choices
+    # and the default here comes from the environment.
+    if value not in SUBFOLDER_RULES:
+        raise argparse.ArgumentTypeError(
+            f"unknown rule {value!r}; choose from {', '.join(SUBFOLDER_RULES)}"
+        )
+    return value
+
+
 def _print_summary(summary: SyncSummary) -> None:
     log.info(
-        "listed=%d downloaded=%d skipped=%d failed=%d",
+        "listed=%d downloaded=%d skipped=%d failed=%d previews=%d pending_originals=%d",
         summary.listed,
         summary.downloaded,
         summary.skipped,
         summary.failed,
+        summary.previews,
+        summary.pending_originals,
     )
 
 
@@ -66,6 +84,8 @@ def _run_once(args: argparse.Namespace) -> int:
         args.download_dir,
         concurrency=args.concurrency,
         dry_run=args.dry_run,
+        previews=args.previews,
+        subfolders=args.subfolders,
     )
     summary = downloader.sync_once(args.max_items)
     _print_summary(summary)
@@ -85,9 +105,9 @@ def _run_daemon(args: argparse.Namespace) -> int:
         args.download_dir,
         concurrency=args.concurrency,
         dry_run=args.dry_run,
+        previews=args.previews,
+        subfolders=args.subfolders,
     )
-
-    _refresh_if_needed(auth, api)
 
     stop = threading.Event()
 
@@ -107,6 +127,7 @@ def _run_daemon(args: argparse.Namespace) -> int:
     failures = 0
     while not stop.is_set():
         try:
+            _refresh_if_needed(auth, api)
             summary = downloader.sync_once(args.max_items)
             _print_summary(summary)
             failures = 0
@@ -160,9 +181,16 @@ def _run_status(args: argparse.Namespace) -> int:
             import json
 
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            files = data.get("files") or {}
-            total = sum(int(entry.get("size") or 0) for entry in files.values())
-            print(f"Downloaded files: {len(files)}")
+            previews = data.get("previews") or {}
+            # A legacy preview stays in "files" until its original arrives; skip
+            # it there if "previews" has a newer entry for the same item.
+            entries = list(previews.values()) + [
+                entry
+                for content_id, entry in (data.get("files") or {}).items()
+                if content_id not in previews or entry.get("source") in ORIGINAL_SOURCES
+            ]
+            total = sum(int(entry.get("size") or 0) for entry in entries)
+            print(f"Downloaded files: {len(entries)}")
             print(f"Download size: {_human_bytes(total)}")
             print(f"Last sync: {data.get('last_sync') or 'never'}")
         except Exception as exc:  # noqa: BLE001
@@ -231,6 +259,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Parallel downloads (default: 4)",
     )
     sync.add_argument("--dry-run", action="store_true", help="List what would be downloaded")
+
+    sync.add_argument("--previews", action="store_true", help="Back up previews when originals are unavailable")
+
+    sync.add_argument(
+        "--subfolders",
+        type=_subfolder_rule,
+        default=os.environ.get("IMAGE_CANON_SUBFOLDERS") or DEFAULT_SUBFOLDERS,
+        metavar="RULE",
+        help=f"Date subfolders for new files: {', '.join(SUBFOLDER_RULES)} "
+        f"(default: $IMAGE_CANON_SUBFOLDERS or {DEFAULT_SUBFOLDERS})",
+    )
 
     status = sub.add_parser("status", help="Show auth and download summary")
     status.add_argument("--auth-file", type=Path, default=None)
@@ -313,6 +352,9 @@ def main(argv: list[str] | None = None) -> int:
             return _run_daemon(args)
         except AuthError as exc:
             log.error("Authentication error: %s", exc)
+            return 1
+        except ApiError as exc:
+            log.error("Request failed: %s", exc)
             return 1
 
     parser.error(f"Unknown command: {args.command}")

@@ -60,7 +60,7 @@ def main() -> int:
         for path in (tmp / "downloads").rglob("*")
         if path.is_file()
     )
-    assert len([path for path in files if path != "manifest.json"]) == 4, files
+    assert len([path for path in files if path != "manifest.json"]) == 3, files
     print("env auth integration ok:", files)
     return 0
 

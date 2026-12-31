@@ -62,3 +62,23 @@ def test_refresh_if_needed_refreshes_expired_token(tmp_path: Path):
 
     assert id_token_expiry_ms(auth.user["idToken"]) > time.time() * 1000
     assert auth.user["Credentials"]["AccessKeyId"] == "new-access"
+
+
+def test_daemon_retries_after_transient_refresh_failure(tmp_path, monkeypatch):
+    attempts = []
+
+    def refresh(_auth_value, _api):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise cli.ApiError("Could not refresh token: request failed")
+        raise cli.AuthError("stop the daemon")
+
+    monkeypatch.setattr(cli, "load_auth", lambda _path: _auth(tmp_path / "auth.json"))
+    monkeypatch.setattr(cli, "_refresh_if_needed", refresh)
+    monkeypatch.setattr(cli.signal, "signal", lambda *_: None)
+    args = cli.build_parser().parse_args(["sync", "--interval", "0"])
+    args.auth_file = tmp_path / "auth.json"
+    args.download_dir = tmp_path / "downloads"
+
+    assert cli._run_daemon(args) == 1
+    assert len(attempts) == 2

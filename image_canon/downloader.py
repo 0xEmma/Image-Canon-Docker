@@ -2,7 +2,7 @@
 
 Listings may contain direct links or flat items. This module pages through the
 listing, skips content already present in the local manifest, and downloads the
-original when available, falling back to the best preview. When an item has no
+original when available, with an optional preview fallback. When an item has no
 download link, it asks the API client to presign an S3 URL from the bucket info
 and temporary credentials.
 """
@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from .api import ApiError, ImageCanonClient, redact_url
+from .api import ApiError, ImageCanonClient
 from .auth import Auth, AuthError, refresh_session
 
 log = logging.getLogger(__name__)
@@ -30,6 +30,19 @@ log = logging.getLogger(__name__)
 MANIFEST_NAME = "manifest.json"
 CHUNK_SIZE = 64 * 1024
 MAX_CONCURRENCY = 8
+ORIGINAL_SOURCES = {"original", "expand_original"}
+
+# Date subfolders, by shot date. "year" is ours; the others mirror the sorting
+# rules in Canon's own software.
+SUBFOLDER_RULES = {
+    "off": "",
+    "date": "%Y-%m-%d",
+    "year": "%Y",
+    "year-month": "%Y/%m",
+    "year-month-date": "%Y/%m/%Y-%m-%d",
+    "year-date": "%Y/%Y-%m-%d",
+}
+DEFAULT_SUBFOLDERS = "off"
 
 IMAGE_EXTENSIONS = {
     ".jpg",
@@ -74,6 +87,8 @@ class SyncSummary:
     downloaded: int = 0
     skipped: int = 0
     failed: int = 0
+    previews: int = 0
+    pending_originals: int = 0
 
     @property
     def total(self) -> int:
@@ -88,12 +103,16 @@ class Downloader:
         download_dir: Path,
         concurrency: int = 4,
         dry_run: bool = False,
+        previews: bool = False,
+        subfolders: str = DEFAULT_SUBFOLDERS,
     ) -> None:
         self.auth = auth
         self.api = api
         self.download_dir = Path(download_dir)
         self.concurrency = max(1, min(concurrency, MAX_CONCURRENCY))
         self.dry_run = dry_run
+        self.previews = previews
+        self.subfolder_format = SUBFOLDER_RULES[subfolders]
         self.download_dir.mkdir(parents=True, exist_ok=True)
         self._manifest_lock = threading.RLock()
         self._manifest: Dict[str, Any] = self._load_manifest()
@@ -135,24 +154,30 @@ class Downloader:
 
     def _record(self, content_id: str, entry: Dict[str, Any]) -> None:
         with self._manifest_lock:
-            self._manifest.setdefault("files", {})[content_id] = entry
+            files = self._manifest["files"]
+            previews = self._manifest.setdefault("previews", {})
+            if entry["source"] in ORIGINAL_SOURCES:
+                previous = files.get(content_id)
+                if previous and previous.get("source") not in ORIGINAL_SOURCES:
+                    previews.setdefault(content_id, previous)
+                files[content_id] = entry
+            else:
+                previews[content_id] = entry
             self._save_manifest()
 
-    def _is_done(self, content_id: str, expected_size: Optional[int] = None) -> bool:
+    def _is_done(self, content_id: str, preview: bool = False) -> bool:
         with self._manifest_lock:
-            entry = self._manifest.get("files", {}).get(content_id)
+            entry = self._manifest["files"].get(content_id)
+            if preview:
+                legacy = entry if entry and entry.get("source") not in ORIGINAL_SOURCES else None
+                entry = self._manifest.get("previews", {}).get(content_id) or legacy
+            elif entry and entry.get("source") not in ORIGINAL_SOURCES:
+                return False
         if not entry:
             return False
         path = self.download_dir / entry.get("filename", "")
-        if not path.is_file():
-            return False
         recorded = int(entry.get("size") or 0)
-        if recorded <= 0:
-            return False
-        # The manifest is authoritative.  The API's contentLength can refer to
-        # an original while we downloaded a preview, so ignore the argument
-        # here and trust the recorded size instead.
-        return path.stat().st_size == recorded
+        return recorded > 0 and path.is_file() and path.stat().st_size == recorded
 
     # --------------------------------------------------------------- helpers
     @staticmethod
@@ -217,23 +242,7 @@ class Downloader:
             taken = datetime.now(timezone.utc)
         elif taken.tzinfo is None:
             taken = taken.replace(tzinfo=timezone.utc)
-        return f"{taken.year:04d}/{taken.month:02d}"
-
-    @staticmethod
-    def _download_url(img: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
-        links = img.get("links") or {}
-        original = links.get("original")
-        download = links.get("download")
-        if img.get("originalExists") and original:
-            return original, "original"
-        if download:
-            return download, "download"
-        if original:
-            return original, "original"
-        thumbnail = links.get("largeThumbnail")
-        if thumbnail:
-            return thumbnail, "thumbnail"
-        return None, None
+        return taken.strftime(self.subfolder_format)
 
     # ------------------------------------------------------------ downloading
     def _download_to(self, url: str, dest: Path, expected_size: Optional[int]) -> int:
@@ -247,7 +256,7 @@ class Downloader:
                 headers=headers,
                 stream=True,
                 timeout=(10, 120),
-                allow_redirects=True,
+                allow_redirects=False,
             ) as response:
                 if pos and response.status_code == 416:
                     part.unlink(missing_ok=True)
@@ -262,12 +271,12 @@ class Downloader:
                     total = self._range_total(response)
                 else:
                     raise DownloadError(
-                        f"HTTP {response.status_code} for {redact_url(url)}"
+                        f"Download returned HTTP {response.status_code}"
                     )
 
                 content_type = (response.headers.get("Content-Type") or "").lower()
                 if "text/html" in content_type:
-                    raise DownloadError(f"Server returned HTML instead of a file: {redact_url(url)}")
+                    raise DownloadError("Server returned HTML instead of a file")
 
                 with open(part, mode) as handle:
                     for chunk in response.iter_content(CHUNK_SIZE):
@@ -285,8 +294,10 @@ class Downloader:
                     )
                 os.replace(part, dest)
                 return actual
-        except (requests.RequestException, OSError) as exc:
-            raise DownloadError(str(exc)) from exc
+        except requests.RequestException:
+            raise DownloadError("Download transport error") from None
+        except OSError:
+            raise DownloadError("Could not write download") from None
 
     @staticmethod
     def _content_length(response: requests.Response) -> Optional[int]:
@@ -306,9 +317,10 @@ class Downloader:
             return None
 
     # --------------------------------------------------------------- processing
-    def _process_item(self, item: Dict[str, Any]) -> str:
+    @staticmethod
+    def _content_id(item: Dict[str, Any]) -> str:
         img = item.get("imgInfo") or item
-        content_id = str(
+        return str(
             img.get("contentId")
             or img.get("id")
             or img.get("imageId")
@@ -317,22 +329,45 @@ class Downloader:
             or item.get("imageId")
             or ""
         ).strip()
+
+    def _process_item(self, item: Dict[str, Any]) -> str:
+        img = item.get("imgInfo") or item
+        content_id = self._content_id(item)
         if not content_id:
-            log.warning(
-                "Skipping item without contentId: %s",
-                self._safe_component(str(item)[:120], "item"),
-            )
+            log.warning("Skipping item without contentId")
             return "failed"
 
-        url, source = self._download_url(img)
+        if self._is_done(content_id):
+            return "skipped"
+
+        links = img.get("links") or {}
+        # The live listing uses 2 for an original that Canon has since deleted.
+        original_possible = img.get("originalExists") not in (False, 0, 2)
+        url = links.get("original") if original_possible else None
+        if url and url == links.get("largeThumbnail"):
+            url = None
+        source = "original" if url else None
         presigned = False
+        try:
+            if not links:
+                zone = self.api._download_zone(img)
+                if original_possible and zone in ORIGINAL_SOURCES:
+                    url, source = self.api.get_download_url(item)
+                    presigned = True
+                elif self.previews:
+                    url, source = self.api.get_download_url(item, source="extra_large")
+            elif not url and self.previews:
+                url = links.get("download") or links.get("largeThumbnail")
+                source = "download" if links.get("download") else "thumbnail"
+        except Exception as exc:  # noqa: BLE001 - report and skip this item
+            log.warning("Could not create download link for %s (%s)", content_id, type(exc).__name__)
+            return "failed"
+
         if not url:
-            try:
-                url, source = self.api.get_download_url(item, source="original")
-                presigned = True
-            except Exception as exc:  # noqa: BLE001 - report and skip this item
-                log.warning("Could not create download link for %s: %s", content_id, exc)
-                return "failed"
+            return "pending"
+        preview = source not in ORIGINAL_SOURCES
+        if preview and self._is_done(content_id, preview=True):
+            return "skipped-preview"
 
         expected_size = None
         if not presigned and source == "original":
@@ -342,24 +377,28 @@ class Downloader:
             except (TypeError, ValueError):
                 expected_size = None
 
-        if self._is_done(content_id, expected_size):
-            return "skipped"
-
         if self.dry_run:
-            log.info(
-                "would download %s (%s) from %s",
-                content_id,
-                source or "unknown",
-                redact_url(url),
-            )
-            return "would-download"
+            log.info("would download %s (%s)", content_id, source or "unknown")
+            return "would-download-preview" if preview else "would-download"
 
         extension = self._extension(img, url)
         if not extension:
             log.warning("Could not determine file extension for %s", content_id)
             return "failed"
 
-        filename = f"{self._date_folder(img)}/{self._safe_component(content_id, 'item')}{extension}"
+        stem = self._safe_component(content_id, "item")
+        folder = Path(self._date_folder(img))
+        filename = (folder / f"{stem}{'-preview' if preview else ''}{extension}").as_posix()
+        legacy = self._manifest["files"].get(content_id)
+        if not preview and legacy and legacy.get("filename") == filename:
+            if legacy.get("source") not in ORIGINAL_SOURCES:
+                filename = (folder / f"{stem}-original{extension}").as_posix()
+                # An interrupted run can leave a file here with no manifest
+                # entry. Keep it and use the next free name.
+                number = 2
+                while (self.download_dir / filename).exists():
+                    filename = (folder / f"{stem}-original-{number}{extension}").as_posix()
+                    number += 1
         dest = self.download_dir / filename
         dest.parent.mkdir(parents=True, exist_ok=True)
 
@@ -381,7 +420,7 @@ class Downloader:
             },
         )
         log.info("downloaded %s (%s, %s bytes)", filename, source or "unknown", size)
-        return "downloaded"
+        return "downloaded-preview" if preview else "downloaded"
 
     def _download_batch(self, items: List[Dict[str, Any]]) -> SyncSummary:
         summary = SyncSummary(listed=len(items))
@@ -399,18 +438,24 @@ class Downloader:
                     except AuthError:
                         raise
                     except Exception as exc:  # noqa: BLE001 - keep other downloads going
-                        log.exception("Unexpected error: %s", exc)
+                        log.warning(
+                            "Unexpected download error for %s (%s)",
+                            self._content_id(futures[future]),
+                            type(exc).__name__,
+                        )
                         results.append("failed")
 
         for result in results:
-            if result == "downloaded":
+            if result in ("downloaded", "would-download", "downloaded-preview", "would-download-preview"):
                 summary.downloaded += 1
-            elif result == "skipped":
+            if result in ("skipped", "skipped-preview"):
                 summary.skipped += 1
-            elif result == "failed":
+            if result == "failed":
                 summary.failed += 1
-            elif result == "would-download":
-                summary.downloaded += 1
+            if result in ("downloaded-preview", "would-download-preview"):
+                summary.previews += 1
+            if result in ("pending", "skipped-preview", "downloaded-preview", "would-download-preview"):
+                summary.pending_originals += 1
         return summary
 
     def _sync_once_inner(self, max_items: Optional[int]) -> SyncSummary:
@@ -440,6 +485,8 @@ class Downloader:
             total.downloaded += batch.downloaded
             total.skipped += batch.skipped
             total.failed += batch.failed
+            total.previews += batch.previews
+            total.pending_originals += batch.pending_originals
 
             if max_items is not None and seen >= max_items:
                 break

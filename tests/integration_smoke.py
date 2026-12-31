@@ -72,7 +72,7 @@ def main() -> int:
     )
     assert "manifest.json" in files
     media = [path for path in files if path != "manifest.json"]
-    assert len(media) == 4, media
+    assert len(media) == 3, media
     print("integration ok:", media)
     return 0
 
